@@ -44,6 +44,8 @@ struct xpc_dictionary_s {
 	XPC_CLASS(connection)* associatedConnection;
 	mach_port_t incoming_port;
 	mach_port_t outgoing_port;
+	int8_t incoming_port_send_once;
+	int8_t outgoing_port_send_once;
 	audit_token_t associated_audit_token;
 };
 
@@ -73,6 +75,9 @@ struct xpc_dictionary_s {
  * `YES` if this dictionary is a reply to an earlier message from a remote peer, `NO` otherwise.
  */
 @property(readonly) BOOL isReply;
+
+- (void)setIncomingPort: (mach_port_t)incomingPort isSendOnce: (BOOL)isSendOnce;
+- (void)setOutgoingPort: (mach_port_t)outgoingPort isSendOnce: (BOOL)isSendOnce;
 
 - (instancetype)initWithObjects: (XPC_CLASS(object)* const*)objects forKeys: (const char* const*)keys count: (NSUInteger)count;
 

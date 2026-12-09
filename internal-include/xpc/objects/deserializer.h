@@ -61,6 +61,7 @@ struct xpc_deserializer_s {
  * The send(-once) port that can be used to reply to the remote peer that sent the message being deserialized.
  */
 @property(readonly) mach_port_t remotePort;
+@property(readonly) BOOL remotePortIsSendOnce;
 
 /**
  * Creates a new, autoreleased deserializer for the given message.

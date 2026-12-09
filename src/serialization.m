@@ -423,6 +423,15 @@ XPC_CLASS_HEADER(deserializer);
 	return header->msgh_remote_port;
 }
 
+- (BOOL)remotePortIsSendOnce
+{
+	XPC_THIS_DECL(deserializer);
+	mach_msg_header_t* header = dispatch_mach_msg_get_msg(this->mach_msg, NULL);
+	return header != NULL &&
+	       MACH_PORT_VALID(header->msgh_remote_port) &&
+	       (MACH_MSGH_BITS_REMOTE(header->msgh_bits) == MACH_MSG_TYPE_PORT_SEND_ONCE);
+}
+
 - (void)dealloc
 {
 	XPC_THIS_DECL(deserializer);
@@ -786,7 +795,7 @@ error_out:
 		goto error_out;
 	}
 
-	dict.incomingPort = deserializer.remotePort;
+	[dict setIncomingPort: deserializer.remotePort isSendOnce: deserializer.remotePortIsSendOnce];
 
 	[deserializer release];
 	return [dict autorelease];

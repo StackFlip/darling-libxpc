@@ -105,6 +105,14 @@ XPC_CLASS_HEADER(dictionary);
 {
 	XPC_THIS_DECL(dictionary);
 	this->incoming_port = incomingPort;
+	this->incoming_port_send_once = MACH_PORT_VALID(incomingPort) ? 0 : 1;
+}
+
+- (void)setIncomingPort: (mach_port_t)incomingPort isSendOnce: (BOOL)isSendOnce
+{
+	XPC_THIS_DECL(dictionary);
+	this->incoming_port = incomingPort;
+	this->incoming_port_send_once = MACH_PORT_VALID(incomingPort) ? (isSendOnce ? 2 : 1) : 1;
 }
 
 - (mach_port_t)outgoingPort
@@ -117,16 +125,36 @@ XPC_CLASS_HEADER(dictionary);
 {
 	XPC_THIS_DECL(dictionary);
 	this->outgoing_port = outgoingPort;
+	this->outgoing_port_send_once = MACH_PORT_VALID(outgoingPort) ? 0 : 1;
+}
+
+- (void)setOutgoingPort: (mach_port_t)outgoingPort isSendOnce: (BOOL)isSendOnce
+{
+	XPC_THIS_DECL(dictionary);
+	this->outgoing_port = outgoingPort;
+	this->outgoing_port_send_once = MACH_PORT_VALID(outgoingPort) ? (isSendOnce ? 2 : 1) : 1;
 }
 
 - (BOOL)expectsReply
 {
-	return xpc_mach_port_is_send_once(self.incomingPort);
+	XPC_THIS_DECL(dictionary);
+	if (this->incoming_port_send_once != 0) {
+		return this->incoming_port_send_once == 2;
+	}
+	BOOL res = xpc_mach_port_is_send_once(this->incoming_port);
+	this->incoming_port_send_once = res ? 2 : 1;
+	return res;
 }
 
 - (BOOL)isReply
 {
-	return xpc_mach_port_is_send_once(self.outgoingPort);
+	XPC_THIS_DECL(dictionary);
+	if (this->outgoing_port_send_once != 0) {
+		return this->outgoing_port_send_once == 2;
+	}
+	BOOL res = xpc_mach_port_is_send_once(this->outgoing_port);
+	this->outgoing_port_send_once = res ? 2 : 1;
+	return res;
 }
 
 - (instancetype)init
@@ -472,8 +500,8 @@ xpc_object_t xpc_dictionary_create_reply(xpc_object_t xorig) {
 
 		dict = [XPC_CLASS(dictionary) new];
 
-		dict.outgoingPort = orig.incomingPort;
-		orig.incomingPort = MACH_PORT_NULL;
+		[dict setOutgoingPort: orig.incomingPort isSendOnce: YES];
+		[orig setIncomingPort: MACH_PORT_NULL isSendOnce: NO];
 
 		return dict;
 	}
