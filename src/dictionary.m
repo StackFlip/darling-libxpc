@@ -41,6 +41,9 @@ XPC_CLASS_HEADER(dictionary);
 {
 	XPC_THIS_DECL(dictionary);
 	self.associatedConnection = nil;
+	if (this->owns_incoming_reply) {
+		xpc_mach_port_release_send_once(this->incoming_port);
+	}
 	while (!LIST_EMPTY(&this->head)) {
 		xpc_dictionary_entry_t entry = LIST_FIRST(&this->head);
 		[self removeEntry: entry];
@@ -106,6 +109,7 @@ XPC_CLASS_HEADER(dictionary);
 	XPC_THIS_DECL(dictionary);
 	this->incoming_port = incomingPort;
 	this->incoming_port_send_once = MACH_PORT_VALID(incomingPort) ? 0 : 1;
+	this->owns_incoming_reply = false;
 }
 
 - (void)setIncomingPort: (mach_port_t)incomingPort isSendOnce: (BOOL)isSendOnce
@@ -113,6 +117,14 @@ XPC_CLASS_HEADER(dictionary);
 	XPC_THIS_DECL(dictionary);
 	this->incoming_port = incomingPort;
 	this->incoming_port_send_once = MACH_PORT_VALID(incomingPort) ? (isSendOnce ? 2 : 1) : 1;
+	this->owns_incoming_reply = false;
+}
+
+- (void)adoptIncomingReplyPort: (mach_port_t)port
+{
+	XPC_THIS_DECL(dictionary);
+	[self setIncomingPort: port isSendOnce: YES];
+	this->owns_incoming_reply = MACH_PORT_VALID(port);
 }
 
 - (mach_port_t)outgoingPort
@@ -499,23 +511,64 @@ xpc_object_t xpc_dictionary_create_reply(xpc_object_t xorig) {
 	TO_OBJC_CHECKED(dictionary, xorig, orig) {
 		XPC_CLASS(dictionary)* dict = NULL;
 
-		if (!orig.expectsReply) {
-			return NULL;
+		@synchronized (orig) {
+			struct xpc_dictionary_s* request = (struct xpc_dictionary_s*)orig;
+			if (request->remote_connection_token && !request->remote_reply) {
+				dict = [XPC_CLASS(dictionary) new];
+				if (!dict) {
+					return NULL;
+				}
+				struct xpc_dictionary_s* reply = (struct xpc_dictionary_s*)dict;
+				reply->remote_connection_token = request->remote_connection_token;
+				reply->remote_message_id = request->remote_message_id;
+				reply->remote_reply = true;
+				request->remote_connection_token = 0;
+				return dict;
+			}
+
+			if (!orig.expectsReply) {
+				return NULL;
+			}
+
+			dict = [XPC_CLASS(dictionary) new];
+			if (!dict) {
+				return NULL;
+			}
+
+			[dict setOutgoingPort: orig.incomingPort isSendOnce: YES];
+			[orig setIncomingPort: MACH_PORT_NULL isSendOnce: NO];
+
+			// xpc_dictionary_get_remote_connection also reports the peer on the reply.
+			dict.associatedConnection = orig.associatedConnection;
+
+			return dict;
 		}
-
-		dict = [XPC_CLASS(dictionary) new];
-
-		[dict setOutgoingPort: orig.incomingPort isSendOnce: YES];
-		[orig setIncomingPort: MACH_PORT_NULL isSendOnce: NO];
-
-		// the reply is addressed through the connection the request arrived on
-		// (xpc_dictionary_get_remote_connection works on a reply, as on a received message)
-		dict.associatedConnection = orig.associatedConnection;
-
-		return dict;
 	}
 	return NULL;
 };
+
+XPC_EXPORT
+void _xpc_dictionary_set_remote_reply_token(xpc_object_t dictionary, uint64_t connection, uint64_t identifier) {
+	TO_OBJC_CHECKED(dictionary, dictionary, object) {
+		struct xpc_dictionary_s* request = (struct xpc_dictionary_s*)object;
+		request->remote_connection_token = connection;
+		request->remote_message_id = identifier;
+		request->remote_reply = false;
+	}
+}
+
+XPC_EXPORT
+bool _xpc_dictionary_take_remote_reply_token(xpc_object_t dictionary, uint64_t connection, uint64_t *identifier) {
+	TO_OBJC_CHECKED(dictionary, dictionary, object) {
+		struct xpc_dictionary_s* reply = (struct xpc_dictionary_s*)object;
+		if (reply->remote_reply && connection && reply->remote_connection_token == connection) {
+			*identifier = reply->remote_message_id;
+			reply->remote_connection_token = 0;
+			return true;
+		}
+	}
+	return false;
+}
 
 XPC_EXPORT
 void xpc_dictionary_set_value(xpc_object_t xdict, const char* key, xpc_object_t value) {
@@ -587,6 +640,20 @@ mach_msg_id_t _xpc_dictionary_extract_reply_msg_id(xpc_object_t xdict) {
 
 XPC_EXPORT
 mach_port_t _xpc_dictionary_extract_reply_port(xpc_object_t xdict) {
+	TO_OBJC_CHECKED(dictionary, xdict, dict) {
+		@synchronized (dict) {
+			if (dict.expectsReply) {
+				mach_port_t port = dict.incomingPort;
+				dict.incomingPort = MACH_PORT_NULL;
+				return port;
+			}
+			if (dict.isReply) {
+				mach_port_t port = dict.outgoingPort;
+				dict.outgoingPort = MACH_PORT_NULL;
+				return port;
+			}
+		}
+	}
 	return MACH_PORT_NULL;
 };
 
@@ -634,17 +701,39 @@ bool xpc_dictionary_expects_reply(xpc_object_t xdict) {
 
 XPC_EXPORT
 void xpc_dictionary_handoff_reply(xpc_object_t xdict, dispatch_queue_t queue, dispatch_block_t block) {
-
+	if (!queue || !block) {
+		return;
+	}
+	TO_OBJC_CHECKED(dictionary, xdict, dict) {
+		xpc_object_t request = xpc_retain(dict);
+		dispatch_async(queue, ^{
+			block();
+			xpc_release(request);
+		});
+	}
 };
 
 XPC_EXPORT
 void xpc_dictionary_handoff_reply_f(xpc_object_t xdict, dispatch_queue_t queue, void* context, dispatch_function_t function) {
-
+	if (function) {
+		xpc_dictionary_handoff_reply(xdict, queue, ^{
+			function(context);
+		});
+	}
 };
 
 XPC_EXPORT
 void xpc_dictionary_send_reply(xpc_object_t xdict) {
-
+	@autoreleasepool {
+		TO_OBJC_CHECKED(dictionary, xdict, dict) {
+			XPC_CLASS(connection)* connection = dict.associatedConnection;
+			if (connection) {
+				[connection sendMessage: dict requiringReply: YES];
+			} else {
+				xpc_pipe_routine_reply(dict);
+			}
+		}
+	}
 };
 
 //

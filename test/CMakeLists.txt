@@ -123,6 +123,20 @@ target_link_libraries(libxpc_test_reply_remote_connection
 
 install(TARGETS libxpc_test_reply_remote_connection DESTINATION libexec/darling/usr/libexec)
 
+# Exercise the installed libxpc and its actual Mach transport.
+add_darling_executable(libxpc_test_dictionary_reply dictionary-reply.c)
+add_darling_executable(libxpc_test_dictionary_pipe_reply dictionary-pipe-reply.c)
+install(TARGETS libxpc_test_dictionary_reply libxpc_test_dictionary_pipe_reply
+	DESTINATION libexec/darling/usr/libexec)
+
+# Receives large data laid out as libxpc on macOS sends it, through the installed libxpc.
+add_darling_executable(libxpc_test_large_data_wire large-data-wire.c)
+install(TARGETS libxpc_test_large_data_wire DESTINATION libexec/darling/usr/libexec)
+
+add_darling_executable(libxpc_test_shmem_unaligned shmem-unaligned.c)
+install(TARGETS libxpc_test_shmem_unaligned DESTINATION libexec/darling/usr/libexec)
+
+
 add_darling_executable(libxpc_test_handler_lifetime handler-lifetime.m)
 
 target_link_libraries(libxpc_test_handler_lifetime
@@ -158,3 +172,56 @@ target_link_libraries(libxpc_test_activate_lifetime
 )
 
 install(TARGETS libxpc_test_activate_lifetime DESTINATION libexec/darling/usr/libexec)
+
+add_darling_executable(libxpc_test_service_name_ownership service-name-ownership.c)
+target_link_libraries(libxpc_test_service_name_ownership xpc_static objc)
+install(TARGETS libxpc_test_service_name_ownership DESTINATION libexec/darling/usr/libexec)
+
+add_darling_executable(libxpc_test_sync_audit_token sync-audit-token.c)
+target_compile_options(libxpc_test_sync_audit_token PRIVATE
+	-Werror=implicit-function-declaration
+	-Werror=int-conversion
+)
+install(TARGETS libxpc_test_sync_audit_token DESTINATION libexec/darling/usr/libexec)
+add_darling_executable(libxpc_test_entitlements_for_pid entitlements-for-pid.c)
+target_compile_options(libxpc_test_entitlements_for_pid PRIVATE -U__XPC_BUILDING_XPC__ -Werror=implicit-function-declaration)
+install(TARGETS libxpc_test_entitlements_for_pid DESTINATION libexec/darling/usr/libexec)
+add_darling_executable(libxpc_test_connection_cancel_checkin_race connection-cancel-checkin-race.c)
+
+target_link_libraries(libxpc_test_connection_cancel_checkin_race
+	xpc_static
+	objc
+)
+
+install(TARGETS libxpc_test_connection_cancel_checkin_race DESTINATION libexec/darling/usr/libexec)
+
+add_darling_executable(libxpc_test_connection_cancel_queued_checkin connection-cancel-queued-checkin.c)
+
+target_link_libraries(libxpc_test_connection_cancel_queued_checkin
+	xpc_static
+	objc
+)
+
+install(TARGETS libxpc_test_connection_cancel_queued_checkin DESTINATION libexec/darling/usr/libexec)
+
+add_darling_executable(libxpc_test_uuid_value_equality uuid-value-equality.c)
+install(TARGETS libxpc_test_uuid_value_equality DESTINATION libexec/darling/usr/libexec)
+
+# The libxpc build defines __XPC_BUILDING_XPC__, which makes <xpc/xpc.h> skip <xpc/connection.h>. These tests are clients of the
+# public API: they need the connection declarations, so they are compiled as a client would.
+foreach(xpc_client_test
+	nonexistent_service
+	pending_reply_after_release
+	cancel_notifies_peer
+	framework_xpc_services
+	reply_remote_connection
+	handler_lifetime
+	handler_race
+	service_name_ownership
+	activate_lifetime
+	null_mach_ctx
+	connection_cancel_queued_checkin
+	connection_cancel_checkin_race
+)
+	target_compile_options(libxpc_test_${xpc_client_test} PRIVATE -U__XPC_BUILDING_XPC__)
+endforeach()

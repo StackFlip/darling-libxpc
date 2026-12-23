@@ -43,10 +43,14 @@ struct xpc_dictionary_s {
 	LIST_HEAD(, xpc_dictionary_entry_s) head;
 	XPC_CLASS(connection)* associatedConnection;
 	mach_port_t incoming_port;
+	bool owns_incoming_reply;
 	mach_port_t outgoing_port;
 	int8_t incoming_port_send_once;
 	int8_t outgoing_port_send_once;
 	audit_token_t associated_audit_token;
+	uint64_t remote_connection_token;
+	uint64_t remote_message_id;
+	bool remote_reply;
 };
 
 @interface XPC_CLASS_INTERFACE(dictionary)
@@ -60,6 +64,7 @@ struct xpc_dictionary_s {
  * The send(-once) port that can be used to reply to the remote peer that sent this dictionary.
  */
 @property(assign) mach_port_t incomingPort;
+- (void)adoptIncomingReplyPort: (mach_port_t)port;
 
 /**
  * The send(-once) port that this dictionary is going to.

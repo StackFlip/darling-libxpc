@@ -49,6 +49,9 @@ struct xpc_deserializer_s {
 	size_t offset;
 	const void* buffer;
 	xpc_deserial_port_array_t port_arrays[MACH_MSG_RECV_DISPOSITION_COUNT];
+	// out-of-line memory that carries the serialized body of a large message; released with the deserializer
+	void* ool_body;
+	size_t ool_body_size;
 };
 
 @class XPC_CLASS(dictionary);
@@ -80,6 +83,7 @@ struct xpc_deserializer_s {
  *       so you should not use it anymore after passing it to this method.
  */
 + (XPC_CLASS(dictionary)*)process: (dispatch_mach_msg_t)message;
++ (XPC_CLASS(dictionary)*)process: (dispatch_mach_msg_t)message magic: (uint32_t)magic;
 
 /**
  * Initializes this deserializer using the given Mach message.

@@ -23,7 +23,12 @@
 #define __DISPATCH_INDIRECT__
 #import <dispatch/mach_private.h>
 #import <os/voucher_private.h>
+#import <xpc/private/plist.h>
 
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/codesign.h>
 #include <sys/sysctl.h>
 
 struct os_system_version {
@@ -169,16 +174,74 @@ xpc_object_t place_hold_on_real_loginwindow(void) {
 	return NULL;
 };
 
+static int readEntitlementBlob(pid_t pid, audit_token_t* token, void* buffer, size_t size) {
+	if (token) {
+		return csops_audittoken((pid_t)token->val[5], CS_OPS_ENTITLEMENTS_BLOB, buffer, size, token);
+	}
+	return csops(pid, CS_OPS_ENTITLEMENTS_BLOB, buffer, size);
+}
+
+// Returns a dictionary the caller owns, or NULL. A pid of 0 means the calling process.
+static xpc_object_t copyEntitlements(pid_t pid, audit_token_t* token) {
+	CS_GenericBlob header = {0};
+	if (readEntitlementBlob(pid, token, &header, sizeof(header)) != -1 || errno != ERANGE) {
+		return NULL;
+	}
+
+	uint32_t length = ntohl(header.length);
+	if (length <= sizeof(header)) {
+		return NULL;
+	}
+	// zeroed: the read succeeds without writing if the process no longer has entitlements
+	CS_GenericBlob* blob = calloc(1, length);
+	if (!blob) {
+		return NULL;
+	}
+
+	xpc_object_t entitlements = NULL;
+	if (readEntitlementBlob(pid, token, blob, length) == 0 &&
+			ntohl(blob->magic) == CSMAGIC_EMBEDDED_ENTITLEMENTS &&
+			ntohl(blob->length) == length) {
+		entitlements = xpc_create_from_plist(blob->data, length - sizeof(header));
+	}
+	free(blob);
+
+	if (entitlements && xpc_get_type(entitlements) != (xpc_type_t)XPC_TYPE_DICTIONARY) {
+		xpc_release(entitlements);
+		return NULL;
+	}
+	return entitlements;
+}
+
+static xpc_object_t copyEntitlement(audit_token_t* token, const char* name) {
+	if (!name || !*name) {
+		return NULL;
+	}
+
+	xpc_object_t entitlements = copyEntitlements(0, token);
+	if (!entitlements) {
+		return NULL;
+	}
+
+	xpc_object_t value = xpc_dictionary_get_value(entitlements, name);
+	if (value) {
+		xpc_retain(value);
+	}
+	xpc_release(entitlements);
+	return value;
+}
+
 XPC_EXPORT
 xpc_object_t xpc_copy_entitlement_for_self(const char* name) {
-	xpc_stub();
-	return NULL;
+	return copyEntitlement(NULL, name);
 };
 
 XPC_EXPORT
 xpc_object_t xpc_copy_entitlement_for_token(const char* name, audit_token_t* token) {
-	xpc_stub();
-	return NULL;
+	if (!token || (pid_t)token->val[5] <= 0 || token->val[7] == 0) {
+		return NULL;
+	}
+	return copyEntitlement(token, name);
 };
 
 XPC_EXPORT
@@ -190,9 +253,11 @@ xpc_object_t xpc_copy_entitlements_data_for_token(audit_token_t* token) {
 
 XPC_EXPORT
 xpc_object_t xpc_copy_entitlements_for_pid(pid_t pid) {
-	// returns a dictionary
-	xpc_stub();
-	return NULL;
+	// csops() would answer for the caller when given 0
+	if (pid <= 0) {
+		return NULL;
+	}
+	return copyEntitlements(pid, NULL);
 };
 
 XPC_EXPORT
